@@ -13,6 +13,7 @@ Application web autonome qui diffuse un bruit blanc de type sèche-cheveux pour 
 - **Badge d'icône** (Badging API) : le lanceur Android affiche les minutes restantes pendant la lecture.
 - **Réglages mémorisés** : durée, volume et mode ∞ conservés entre deux sessions (`localStorage`).
 - **Détection automatique** : le microphone peut surveiller les sons prolongés dans la bande vocale et lancer le bruit blanc pendant la durée configurée.
+- **Surveillance immédiate ou différée** : au clic sur le bouton, choisir un démarrage maintenant ou dans 5 à 30 minutes (par pas de 5), avec compte à rebours et annulation.
 - **Sensibilité réglable** : curseur de 0 à 100, mémorisé entre deux sessions, qui règle directement le seuil de −20 à −60 dBFS (plus sensible = seuil plus bas), sans calibration ambiante.
 - **Jauge du microphone** : niveau sonore en direct et repère du seuil de déclenchement sur une même échelle.
 - **Alerte distante ntfy** : chaque déclenchement automatique publie une notification prioritaire sur le topic `margododo`.
@@ -38,10 +39,12 @@ Application web autonome qui diffuse un bruit blanc de type sèche-cheveux pour 
 ### Surveillance automatique
 
 1. Choisir une durée finie : le mode automatique n'est pas disponible avec la durée ∞.
-2. Régler la sensibilité, puis appuyer sur **Activer la surveillance** et autoriser le microphone.
-3. Laisser l'application visible : la surveillance commence immédiatement, sans mesurer ni apprendre le bruit ambiant, et maintient l'écran allumé.
+2. Régler la sensibilité, puis appuyer sur **Activer la surveillance** et choisir **Maintenant** ou un délai de 5 à 30 minutes (par pas de 5). Autoriser le microphone : l'autorisation est demandée dès la programmation, puis le flux est immédiatement refermé.
+3. Laisser l'application visible : la surveillance commence immédiatement ou à la fin du délai choisi, sans mesurer ni apprendre le bruit ambiant, et maintient l'écran allumé pendant l'attente. Le bouton affiche le compte à rebours et permet d'annuler le démarrage programmé.
 4. Observer la jauge du microphone et ajuster la sensibilité pour placer le trait du seuil au-dessus du bruit blanc déjà présent, mais en dessous des pleurs si leurs niveaux le permettent. Les dBFS indiquent un niveau numérique, pas un volume acoustique en dB SPL.
 5. Des sons au-dessus du seuil et satisfaisant le filtre vocal déclenchent la lecture lorsqu'ils cumulent 1,2 seconde sur les 3 dernières secondes. Les pauses sont tolérées. La surveillance reprend cinq secondes après l'arrêt de la lecture.
+
+Un démarrage programmé est annulé par un changement de mode, la lecture manuelle du bruit blanc ou le passage à la durée ∞. Un rechargement de la page efface aussi la programmation, comme pour la surveillance active.
 
 Le seuil ne s'adapte jamais automatiquement à la pièce. Un bruit blanc ou une voix qui dépasse le seuil et satisfait le filtre vocal peut donc déclencher la lecture. La jauge est en pause pendant la lecture et le délai de reprise. Un changement de sensibilité efface la fenêtre de détection précédente.
 
@@ -56,7 +59,7 @@ Pour recevoir l'alerte sur un autre téléphone, installer l'application ntfy, s
 3. Laisser **A branché, écran allumé, application visible**. Après la préparation audio, l'application demande de maintenir l'écran allumé même quand le son est arrêté. Le navigateur ou le système peut refuser cette demande : vérifier l'écran. Pour débloquer l'audio, la préparation peut ouvrir brièvement le microphone déjà autorisé ; le flux est immédiatement fermé, sans analyse ni enregistrement.
    Après 30 secondes sans interaction sur A, le mode nuit masque automatiquement l'interface en noir, sans verrouiller le téléphone ni arrêter son fonctionnement. Un toucher réaffiche l'interface. Le noir économise surtout l'énergie sur OLED ; sur LCD, le rétroéclairage reste actif. Les barres système du navigateur peuvent rester visibles : utiliser la PWA installée pour limiter leur présence.
 4. Sur **B**, ouvrir la même application et sélectionner **Remote**. Aucune association ni application ntfy supplémentaire n'est nécessaire. Le dernier mode choisi est mémorisé sur chaque téléphone.
-5. Attendre la réponse de A, puis utiliser les contrôles habituels : lecture/arrêt, durée (y compris ∞), volume, sensibilité et surveillance. Les réglages de volume et de sensibilité sont envoyés au relâchement du curseur, puis appliqués et confirmés par A. La jauge micro reste uniquement sur A : en Remote, seul le seuil calculé (dBFS) est affiché, car le niveau sonore n'est mesuré que dans la chambre. En Remote, aucun son n'est joué et aucun accès au microphone n'est demandé sur B.
+5. Attendre la réponse de A, puis utiliser les contrôles habituels : lecture/arrêt, durée (y compris ∞), volume, sensibilité et surveillance. La surveillance peut être lancée immédiatement ou programmée de 5 à 30 minutes ; A doit alors avoir déjà autorisé le microphone, car B ne peut pas déclencher cette autorisation. Les réglages de volume et de sensibilité sont envoyés au relâchement du curseur, puis appliqués et confirmés par A. La jauge micro reste uniquement sur A : en Remote, seul le seuil calculé (dBFS) est affiché, car le niveau sonore n'est mesuré que dans la chambre. En Remote, aucun son n'est joué et aucun accès au microphone n'est demandé sur B.
 
 Le téléphone B peut être verrouillé, utilisé pour autre chose ou fermer la page : A reste autonome. À la réouverture de B, la connexion est rétablie et l'état est actualisé si nécessaire. Les alertes écran éteint nécessitent l'application ntfy et ses notifications autorisées.
 

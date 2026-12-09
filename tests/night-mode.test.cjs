@@ -27,7 +27,7 @@ function harness(mode='local'){
     addEventListener(type,callback){ listeners[type]=callback; }
   };
   const context={
-    mode,document,updateBanner:banner,
+    mode,document,updateBanner:banner,autoDialog:{open:false},
     setTimeout(callback,delay){ const id=++nextId; timers.set(id,{at:now+delay,callback}); return id; },
     clearTimeout(id){ timers.delete(id); }
   };

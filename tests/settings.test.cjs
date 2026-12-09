@@ -18,9 +18,11 @@ function element(value){
 function harness(overrides={}){
   const calls={saved:0,resets:0,meter:0,ui:0,gain:[]};
   const context={
-    mode:'local',isStarting:false,monitoringStarting:false,
+    mode:'local',isStarting:false,monitoringStarting:false,isPlaying:false,
     infiniteMode:false,durationMs:30*60000,volume:0.6,sensitivity:50,
     autoEnabled:false,microphoneAuthorized:true,
+    schedulingAuto:false,autoStartsAt:0,AUTO_DELAY_MIN:5,AUTO_DELAY_MAX:30,
+    cancelAutoSchedule:()=>false,scheduleAutoMonitoring:async()=>true,
     ctx:{currentTime:1,state:'running'},
     masterVolume:{gain:{setValueAtTime:(value)=>{ calls.gain.push(value); }}},
     durationSlider:element(30),volumeSlider:element(60),sensitivitySlider:element(50),
@@ -30,6 +32,7 @@ function harness(overrides={}){
     updateDurationLabel:()=>{},updateUI:()=>calls.ui++,
     disableAutoMonitoring:()=>{},enableAutoMonitoring:async()=>{},
     startAudio:async()=>true,stopAudio:()=>{},reschedule:()=>{},
+    resumeLocalAudio:async()=>true,
     document:{visibilityState:'visible'},
     navigator:{permissions:{query:async()=>({state:'granted'})}},
     ...overrides
@@ -89,4 +92,43 @@ test('settings commands also work from the local phone',async()=>{
 test('unknown commands still report an error',async()=>{
   const h=harness();
   await assert.rejects(h.context.executeLocalCommand('unknown',null,true),/Commande inconnue/);
+});
+
+test('a scheduled surveillance command forwards the delay and local prompting right',async()=>{
+  const calls=[];
+  const h=harness({scheduleAutoMonitoring:async(minutes,allowPrompt)=>{
+    calls.push([minutes,allowPrompt]);
+    h.context.autoStartsAt=Date.now()+minutes*60000;
+  }});
+  await h.context.executeLocalCommand('auto',{delayMinutes:15},false);
+  await h.context.executeLocalCommand('auto',{delayMinutes:10},true);
+  assert.deepEqual(calls,[[15,true],[10,false]]);
+  assert.equal(h.calls.ui,2);
+});
+
+test('a delayed surveillance rejects invalid delays before scheduling',async()=>{
+  let scheduled=0;
+  const h=harness({scheduleAutoMonitoring:async()=>{ scheduled++; return true; }});
+  for(const value of [{delayMinutes:0},{delayMinutes:1},{delayMinutes:31},{delayMinutes:1.5},{delayMinutes:'15'},{}]){
+    await assert.rejects(h.context.executeLocalCommand('auto',value,true),/Délai invalide|Commande de surveillance invalide/);
+  }
+  assert.equal(scheduled,0);
+});
+
+test('stopping a delayed surveillance cancels it instead of disabling listening',async()=>{
+  const messages=[];
+  const h=harness({autoEnabled:false,autoStartsAt:Date.now()+600000,
+    cancelAutoSchedule:message=>{ messages.push(message); h.context.autoStartsAt=0; return true; }});
+  await h.context.executeLocalCommand('auto',false,true);
+  assert.match(messages[0],/annulé/);
+  assert.equal(h.calls.ui,1);
+});
+
+test('switching to infinite duration cancels a pending delayed start',async()=>{
+  const messages=[];
+  const h=harness({autoStartsAt:Date.now()+600000,
+    cancelAutoSchedule:message=>{ messages.push(message); return true; }});
+  await h.context.executeLocalCommand('duration',{infinite:true,minutes:30},false);
+  assert.match(messages[0],/durée finie/);
+  assert.equal(h.context.infiniteMode,true);
 });

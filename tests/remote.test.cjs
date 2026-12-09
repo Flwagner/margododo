@@ -340,6 +340,16 @@ test('an older local state without settings is still accepted',async()=>{
   assert.equal(h.bridge.isFresh(),true);
 });
 
+test('a scheduled start timestamp is carried by the local state',async()=>{
+  const h=harness();
+  h.sources[0].open();
+  await h.flush();
+  const startsAt=h.now()+15*60*1000;
+  h.reply(undefined,'local',{state:Object.assign({},h.state,{autoStartsAt:startsAt})});
+  assert.equal(h.bridge.state.autoStartsAt,startsAt);
+  assert.equal(h.bridge.state.autoEnabled,false);
+});
+
 test('out-of-range or non-integer settings are rejected',async()=>{
   for(const bad of [{volume:101},{volume:-1},{volume:50.5},{volume:'50'},
     {sensitivity:101},{sensitivity:-1},{sensitivity:50.5},{sensitivity:null}]){

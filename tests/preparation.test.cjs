@@ -17,6 +17,8 @@ function harness({permission='granted',audioAllowed=true,captureAllowed=true,mod
   }};
   const context={mode,ctx:null,microphoneAuthorized:false,preparingLocal:false,
     preparationMessage:'',micStream:null,monitoringStarting:false,
+    schedulingAuto:false,autoStartsAt:0,AUTO_DELAY_MIN:5,AUTO_DELAY_MAX:30,
+    cancelAutoSchedule:()=>false,scheduleAutoMonitoring:async()=>true,
     navigator:{
       permissions:permissionsSupported ? {query:async()=>({state:permission})} : undefined,
       mediaDevices:{getUserMedia:async()=>{

@@ -58,6 +58,10 @@
     content:""; width:9px; height:9px; flex:none; border-radius:50%;
     background:#ff4d5e; box-shadow:0 0 0 3px rgba(255,77,94,.18), 0 0 8px rgba(255,77,94,.65);
   }
+  #status.scheduled::before{
+    content:""; width:9px; height:9px; flex:none; border-radius:50%;
+    background:var(--accent); box-shadow:0 0 0 3px rgba(255,180,84,.18), 0 0 8px rgba(255,180,84,.45);
+  }
   #status.playing::before{
     content:""; width:0; height:0; flex:none;
     border-top:6px solid transparent; border-bottom:6px solid transparent;
@@ -154,6 +158,25 @@
   }
   #nightScreen:focus{ outline:none; }
   html.night-mode,html.night-mode body{ background:#000; overflow:hidden; }
+  #autoDialog{
+    width:min(420px,calc(100vw - 32px));
+    max-height:calc(100dvh - 32px);
+    margin:auto;
+    border:1px solid rgba(255,255,255,.08);
+    border-radius:var(--radius);
+    background:var(--panel); color:var(--text);
+    padding:0;
+  }
+  #autoDialog::backdrop{ background:rgba(3,6,14,.72); }
+  .auto-dialog-card{ display:flex; flex-direction:column; gap:14px; padding:22px 20px calc(22px + env(safe-area-inset-bottom)); }
+  .auto-dialog-card h2{ font-size:1.15rem; font-weight:700; }
+  .auto-dialog-sub{ color:var(--muted); font-size:.8rem; line-height:1.4; }
+  .auto-dialog-card .pill{ width:100%; flex:none; }
+  .auto-now{ background:var(--accent); border-color:var(--accent); color:#241303; }
+  .auto-delay{ display:flex; flex-direction:column; gap:8px; padding-top:4px; }
+  .auto-delay .delay-head{ display:flex; justify-content:space-between; align-items:center; font-size:.85rem; color:var(--muted); }
+  .auto-delay .value{ color:var(--text); font-weight:600; font-variant-numeric:tabular-nums; }
+  .auto-cancel{ opacity:.85; }
 </style>
 </head>
 <body>
@@ -245,6 +268,23 @@
 </main>
 <button id="nightScreen" type="button" aria-label="Mode nuit : toucher pour réafficher les contrôles" hidden></button>
 
+<dialog id="autoDialog" aria-labelledby="autoDialogTitle">
+  <div class="auto-dialog-card">
+    <h2 id="autoDialogTitle">Démarrer la surveillance</h2>
+    <p class="auto-dialog-sub">Le micro reste sur le téléphone chambre. Choisissez un démarrage immédiat ou différé.</p>
+    <button id="autoNowBtn" class="pill auto-now" type="button">Maintenant</button>
+    <div class="auto-delay">
+      <div class="delay-head">
+        <label for="autoDelaySlider">Ou dans</label>
+        <span class="value" id="autoDelayValue">15 min</span>
+      </div>
+      <input type="range" id="autoDelaySlider" min="5" max="30" step="5" value="15" aria-label="Délai avant le démarrage de la surveillance en minutes">
+      <button id="autoScheduleBtn" class="pill" type="button">Programmer dans 15 min</button>
+    </div>
+    <button id="autoCancelBtn" class="pill auto-cancel" type="button">Annuler</button>
+  </div>
+</dialog>
+
 <script src="remote.js"></script>
 <script>
 "use strict";
@@ -279,6 +319,12 @@
   const prepareLocalBtn=document.getElementById('prepareLocalBtn');
   const prepareStatus=document.getElementById('prepareStatus');
   const footerHint=document.getElementById('footerHint');
+  const autoDialog=document.getElementById('autoDialog');
+  const autoDelaySlider=document.getElementById('autoDelaySlider');
+  const autoDelayValue=document.getElementById('autoDelayValue');
+  const autoNowBtn=document.getElementById('autoNowBtn');
+  const autoScheduleBtn=document.getElementById('autoScheduleBtn');
+  const autoCancelBtn=document.getElementById('autoCancelBtn');
   let mode='local';
   let bridge=null;
   let microphoneAuthorized=false;
@@ -316,6 +362,11 @@
   let lastBadgeMins=-1;
 
   let autoEnabled=false;
+  let autoStartsAt=0;
+  let autoStartTimer=null;
+  let autoDelayMinutes=15;
+  let schedulingAuto=false;
+  let lastAutoCountdown='';
   let micStream=null;
   let micSource=null;
   let analyser=null;
@@ -336,6 +387,9 @@
   const CRY_DURATION_MS=1200;
   const DETECTION_WINDOW_MS=3000;
   const REARM_DELAY_MS=5000;
+  const AUTO_DELAY_MIN=5;
+  const AUTO_DELAY_MAX=30;
+  const AUTO_DELAY_STEP=5;
   const NTFY_URL='https://ntfy.sh/margododo?title=margododo&priority=high&tags=baby';
 
   function fmt(ms){
@@ -508,6 +562,7 @@
     teardown();
     playBtn.disabled=true;
     stopDetection();
+    if(source!=='detection') cancelAutoSchedule('Surveillance programmée annulée par la lecture.');
     setupMediaSession();
     if(ctx.state==='suspended'){
       try{
@@ -629,7 +684,7 @@
     const threshold=detectionThreshold();
     const position=function(db){ return Math.max(0,Math.min(100,(db+80)/80*100)); };
     const label=micLevelDb===null
-      ? (autoEnabled ? 'Analyse en pause' : 'Micro inactif')
+      ? (autoEnabled ? 'Analyse en pause' : (autoStartsAt ? 'Démarrage programmé' : 'Micro inactif'))
       : 'Micro : '+Math.round(micLevelDb)+' dBFS';
     micLevelValue.textContent=label;
     thresholdValue.textContent='Seuil : '+Math.round(threshold)+' dBFS';
@@ -716,6 +771,7 @@
   }
 
   function disableAutoMonitoring(message){
+    cancelAutoSchedule();
     autoEnabled=false;
     stopDetection();
     stopMicrophone();
@@ -724,8 +780,101 @@
     updateUI();
   }
 
+  function autoDelayLabel(){
+    const minutes=Math.max(1,Math.ceil((autoStartsAt-Date.now())/60000));
+    return minutes+' min';
+  }
+
+  function clampAutoDelay(minutes){
+    if(!Number.isFinite(minutes)) return AUTO_DELAY_MIN;
+    const stepped=Math.round(minutes/AUTO_DELAY_STEP)*AUTO_DELAY_STEP;
+    return Math.max(AUTO_DELAY_MIN,Math.min(AUTO_DELAY_MAX,stepped));
+  }
+
+  function cancelAutoSchedule(message){
+    const scheduled=autoStartsAt>0;
+    clearInterval(autoStartTimer);
+    autoStartTimer=null;
+    autoStartsAt=0;
+    lastAutoCountdown='';
+    if(scheduled && message!==undefined) autoStatus=message;
+    return scheduled;
+  }
+
+  async function scheduleAutoMonitoring(minutes,allowPrompt){
+    if(mode!=='local') throw new Error('Ce téléphone est en mode Remote.');
+    if(autoEnabled) return true;
+    if(infiniteMode) throw new Error('Choisissez une durée finie avant d’activer la surveillance.');
+    if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
+      throw new Error('Microphone non supporté par ce navigateur.');
+    }
+    if(!ensureAudioContext()) throw new Error('Audio non supporté par ce navigateur.');
+    if(schedulingAuto) throw new Error('Programmation déjà en cours.');
+    const delay=clampAutoDelay(minutes);
+    cancelAutoSchedule();
+    schedulingAuto=true;
+    autoStatus='Autorisation du microphone…';
+    updateUI();
+    let stream;
+    try{
+      // Resume inside the gesture so the delayed start does not need one.
+      if(ctx.state==='suspended'){ ctx.resume().catch(function(){}); }
+      const permission=navigator.permissions
+        ? await navigator.permissions.query({name:'microphone'}).catch(function(){ return null; }) : null;
+      if(permission) microphoneAuthorized=permission.state==='granted';
+      if(!microphoneAuthorized){
+        if(!allowPrompt){
+          throw new Error('Utilisez Préparer ce téléphone sur le téléphone chambre pour autoriser le micro.');
+        }
+        if(ctx.state==='suspended') await ctx.resume();
+        stream=await navigator.mediaDevices.getUserMedia({
+          audio:{
+            echoCancellation:{ideal:false},
+            noiseSuppression:{ideal:false},
+            autoGainControl:{ideal:false},
+            channelCount:1
+          }
+        });
+        microphoneAuthorized=true;
+      }
+    }catch(e){
+      autoStatus=e && e.name==='NotAllowedError'
+        ? 'Accès au microphone refusé. Autorisez-le dans les réglages du site.'
+        : (e && e.message) || 'Impossible de programmer la surveillance.';
+      throw new Error(autoStatus);
+    }finally{
+      if(stream) stream.getTracks().forEach(function(track){ track.stop(); });
+      schedulingAuto=false;
+    }
+    autoStartsAt=Date.now()+delay*60000;
+    lastAutoCountdown='';
+    autoStatus='Surveillance dans '+autoDelayLabel()+'…';
+    autoStartTimer=setInterval(checkAutoScheduleStart,1000);
+    requestWakeLock();
+    updateUI();
+    return true;
+  }
+
+  function checkAutoScheduleStart(){
+    if(!autoStartsAt) return;
+    if(Date.now()<autoStartsAt){
+      const label=autoDelayLabel();
+      if(label!==lastAutoCountdown){
+        lastAutoCountdown=label;
+        autoStatus='Surveillance dans '+label+'…';
+        if(mode==='local') updateUI();
+      }
+      return;
+    }
+    cancelAutoSchedule();
+    autoStatus='Démarrage de la surveillance…';
+    updateUI();
+    enableAutoMonitoring();
+  }
+
   async function enableAutoMonitoring(){
     if(mode!=='local' || monitoringStarting) return;
+    cancelAutoSchedule();
     if(autoEnabled) return;
     if(infiniteMode){
       autoStatus='Choisissez une durée finie avant d’activer la surveillance.';
@@ -863,6 +1012,7 @@
       localStorage.setItem('margododo.infinite',infiniteMode?'1':'0');
       localStorage.setItem('margododo.volume',String(Math.round(volume*100)));
       localStorage.setItem('margododo.sensitivity',String(sensitivity));
+      localStorage.setItem('margododo.autoDelayMin',String(autoDelayMinutes));
     }catch(e){}
   }
 
@@ -895,6 +1045,8 @@
         sensitivity=Math.max(0,Math.min(100,s));
         sensitivitySlider.value=sensitivity;
       }
+      const delay=parseInt(localStorage.getItem('margododo.autoDelayMin'),10);
+      if(!isNaN(delay)) autoDelayMinutes=clampAutoDelay(delay);
     }catch(e){}
   }
 
@@ -929,21 +1081,26 @@
       return;
     }
     updateRing();
+    const scheduled=autoStartsAt>0;
     statusEl.classList.toggle('monitoring',autoEnabled && !isPlaying);
+    statusEl.classList.toggle('scheduled',scheduled && !autoEnabled);
     statusEl.classList.toggle('playing',isPlaying);
-    autoBtn.classList.toggle('active',autoEnabled);
-    autoBtn.setAttribute('aria-pressed',autoEnabled?'true':'false');
-    autoBtn.textContent=autoEnabled?'Désactiver la surveillance':'Activer la surveillance';
+    autoBtn.classList.toggle('active',autoEnabled || scheduled);
+    autoBtn.setAttribute('aria-pressed',(autoEnabled || scheduled)?'true':'false');
+    autoBtn.textContent=autoEnabled ? 'Désactiver la surveillance'
+      : (scheduled ? 'Annuler · surveillance dans '+autoDelayLabel() : 'Activer la surveillance');
     playBtn.disabled=isStarting;
-    autoBtn.disabled=monitoringStarting;
-    localModeBtn.disabled=remoteModeBtn.disabled=isStarting || monitoringStarting;
+    autoBtn.disabled=monitoringStarting || schedulingAuto;
+    localModeBtn.disabled=remoteModeBtn.disabled=isStarting || monitoringStarting || schedulingAuto;
     sensitivityValue.textContent=sensitivity+' %';
     volumeValue.textContent=Math.round(volume*100)+' %';
     volumeSlider.disabled=sensitivitySlider.disabled=false;
     updateSoundMeter();
     autoHint.textContent=autoEnabled && isPlaying
       ? 'Surveillance suspendue pendant la lecture.'
-      : autoStatus;
+      : (scheduled
+        ? 'La surveillance démarrera automatiquement dans '+autoDelayLabel()+'. Gardez cette page visible et l’écran allumé.'
+        : autoStatus);
     if(isPlaying){
       playBtn.setAttribute('aria-label','Arrêter la lecture');
       playIcon.textContent='■';
@@ -951,7 +1108,8 @@
     }else{
       playBtn.setAttribute('aria-label','Lancer la lecture');
       playIcon.textContent='▶';
-      statusEl.textContent=autoEnabled ? autoStatus : (ctx && ctx.state==='running' ? 'Prêt' : 'Prêt · audio à autoriser sur ce téléphone');
+      statusEl.textContent=autoEnabled ? autoStatus
+        : (scheduled ? 'Surveillance dans '+autoDelayLabel() : (ctx && ctx.state==='running' ? 'Prêt' : 'Prêt · audio à autoriser sur ce téléphone'));
       updateDurationLabel();
     }
     if(bridge) bridge.stateChanged();
@@ -962,7 +1120,7 @@
       wakeLockRequest=navigator.wakeLock.request('screen');
       wakeLockRequest.then(function(lock){
         wakeLockRequest=null;
-        if(mode!=='local' || (!isPlaying && !autoEnabled && (!ctx || ctx.state!=='running')) || document.visibilityState!=='visible'){
+        if(mode!=='local' || (!isPlaying && !autoEnabled && !autoStartsAt && (!ctx || ctx.state!=='running')) || document.visibilityState!=='visible'){
           lock.release().catch(function(){});
           return;
         }
@@ -1135,8 +1293,57 @@
     dispatchCommand('volume',parseInt(volumeSlider.value,10));
   });
 
+  function openAutoDialog(){
+    if(!autoDialog) return;
+    autoDelayMinutes=clampAutoDelay(autoDelayMinutes);
+    autoDelaySlider.value=String(autoDelayMinutes);
+    autoDelayValue.textContent=autoDelayMinutes+' min';
+    autoScheduleBtn.textContent='Programmer dans '+autoDelayMinutes+' min';
+    if(typeof autoDialog.showModal==='function'){
+      if(!autoDialog.open) autoDialog.showModal();
+    }else{
+      autoDialog.setAttribute('open','');
+    }
+  }
+
+  function closeAutoDialog(){
+    if(!autoDialog) return;
+    if(typeof autoDialog.close==='function' && autoDialog.open) autoDialog.close();
+    else autoDialog.removeAttribute('open');
+  }
+
   autoBtn.addEventListener('click',function(){
-    dispatchCommand('auto',!displayState().autoEnabled);
+    const view=displayState();
+    if(view.autoEnabled){ dispatchCommand('auto',false); return; }
+    if(view.autoStartsAt){
+      if(mode==='remote') dispatchCommand('auto',false);
+      else{ cancelAutoSchedule('Démarrage de la surveillance annulé.'); updateUI(); }
+      return;
+    }
+    openAutoDialog();
+  });
+
+  autoDelaySlider.addEventListener('input',function(){
+    autoDelayMinutes=clampAutoDelay(Number(autoDelaySlider.value));
+    autoDelayValue.textContent=autoDelayMinutes+' min';
+    autoScheduleBtn.textContent='Programmer dans '+autoDelayMinutes+' min';
+    try{ localStorage.setItem('margododo.autoDelayMin',String(autoDelayMinutes)); }catch(e){}
+  });
+
+  autoNowBtn.addEventListener('click',function(){
+    closeAutoDialog();
+    dispatchCommand('auto',true);
+  });
+
+  autoScheduleBtn.addEventListener('click',function(){
+    closeAutoDialog();
+    dispatchCommand('auto',{delayMinutes:autoDelayMinutes});
+  });
+
+  autoCancelBtn.addEventListener('click',closeAutoDialog);
+
+  autoDialog.addEventListener('click',function(event){
+    if(event.target===autoDialog) closeAutoDialog();
   });
 
   sensitivitySlider.addEventListener('input',function(){
@@ -1169,7 +1376,8 @@
     if(bridge) bridge.stateChanged();
     if(document.visibilityState==='visible'){
       if(bridge) prepareLocal(false);
-      if(isPlaying || autoEnabled || (ctx && ctx.state==='running')){ requestWakeLock(); }
+      if(isPlaying || autoEnabled || autoStartsAt || (ctx && ctx.state==='running')){ requestWakeLock(); }
+      checkAutoScheduleStart();
       if(autoEnabled && ctx && ctx.state==='suspended'){
         ctx.resume().catch(function(){
           autoStatus='Touchez l’écran pour reprendre la surveillance.';
@@ -1186,6 +1394,7 @@
       if(bridge) bridge.maybeProbe();
       return;
     }
+    checkAutoScheduleStart();
     if(!ctx || ctx.state==='suspended'){
       resumeLocalAudio().then(function(ready){
         if(!ready) return;
@@ -1197,11 +1406,11 @@
 
   function localState(){
     return {
-      playing:isPlaying,autoEnabled:autoEnabled,infinite:infiniteMode,
+      playing:isPlaying,autoEnabled:autoEnabled,autoStartsAt:autoStartsAt,infinite:infiniteMode,
       durationMs:durationMs,endTime:endTime,
       volume:Math.round(volume*100),sensitivity:sensitivity,
       audioReady:!!ctx && ctx.state==='running',microphoneAuthorized:microphoneAuthorized,
-      visible:document.visibilityState==='visible',busy:isStarting || monitoringStarting
+      visible:document.visibilityState==='visible',busy:isStarting || monitoringStarting || schedulingAuto
     };
   }
 
@@ -1277,19 +1486,25 @@
     volumeSlider.disabled=sensitivitySlider.disabled=settingsDisabled;
     presetGroup.querySelectorAll('.pill').forEach(function(button){ button.disabled=disabled; });
     statusEl.classList.toggle('monitoring',known && view.autoEnabled && !view.playing);
+    statusEl.classList.toggle('scheduled',known && !view.autoEnabled && !!view.autoStartsAt);
     statusEl.classList.toggle('playing',known && view.playing);
+    const remoteDelay=view.autoStartsAt ? Math.max(1,Math.ceil((view.autoStartsAt-Date.now())/60000))+' min' : '';
     statusEl.textContent=!known ? 'État du téléphone chambre inconnu'
       : (!bridge.isFresh() ? 'Dernier état connu · à actualiser'
-        : (view.playing ? 'En lecture dans la chambre' : (view.autoEnabled ? 'Surveillance activée dans la chambre' : 'Arrêté dans la chambre')));
+        : (view.playing ? 'En lecture dans la chambre'
+          : (view.autoEnabled ? 'Surveillance activée dans la chambre'
+            : (view.autoStartsAt ? 'Surveillance programmée dans '+remoteDelay : 'Arrêté dans la chambre'))));
     playIcon.textContent=view.playing ? '■' : '▶';
     playBtn.setAttribute('aria-label',view.playing ? 'Arrêter dans la chambre' : 'Lancer dans la chambre');
-    autoBtn.classList.toggle('active',view.autoEnabled);
-    autoBtn.setAttribute('aria-pressed',String(view.autoEnabled));
-    autoBtn.textContent=view.autoEnabled ? 'Désactiver la surveillance' : 'Activer la surveillance';
+    autoBtn.classList.toggle('active',view.autoEnabled || !!view.autoStartsAt);
+    autoBtn.setAttribute('aria-pressed',(view.autoEnabled || !!view.autoStartsAt)?'true':'false');
+    autoBtn.textContent=view.autoEnabled ? 'Désactiver la surveillance'
+      : (view.autoStartsAt ? 'Annuler · surveillance dans '+remoteDelay : 'Activer la surveillance');
     autoHint.textContent=!known ? 'Ouvrez l’application en mode Local sur le téléphone chambre.'
       : (!view.microphoneAuthorized ? 'Si nécessaire, utilisez Préparer ce téléphone sur le téléphone chambre pour autoriser le micro.'
         : (view.infinite ? 'Choisissez une durée finie pour la surveillance.'
-          : (view.playing && view.autoEnabled ? 'Écoute suspendue pendant la lecture, puis reprise après 5 secondes.' : 'Commande de la surveillance du téléphone chambre.')));
+          : (view.autoStartsAt ? 'Démarrage programmé sur le téléphone chambre dans '+remoteDelay+'. Gardez son écran allumé.'
+            : (view.playing && view.autoEnabled ? 'Écoute suspendue pendant la lecture, puis reprise après 5 secondes.' : 'Commande de la surveillance du téléphone chambre.'))));
     if(!sliderEditing){
       durationSlider.value=Math.round(view.durationMs/60000);
       durationValue.textContent=view.infinite ? '∞' : Math.round(view.durationMs/60000)+' min';
@@ -1331,7 +1546,7 @@
   async function executeLocalCommand(action,value,remote){
     if(mode!=='local') throw new Error('Ce téléphone est en mode Remote.');
     if(action==='state') return;
-    if(isStarting || monitoringStarting) throw new Error('Téléphone chambre occupé. Réessayez.');
+    if(isStarting || monitoringStarting || schedulingAuto) throw new Error('Téléphone chambre occupé. Réessayez.');
     if(remote && (action==='play' || (action==='auto' && value))){
       if(document.visibilityState!=='visible') throw new Error('Ouvrez l’application sur le téléphone chambre et laissez l’écran allumé.');
       if(!await resumeLocalAudio()) throw new Error('Touchez le téléphone chambre pour autoriser l’audio (aucun son à lancer).');
@@ -1347,12 +1562,21 @@
     }else if(action==='stop'){
       if(isPlaying) stopAudio();
     }else if(action==='auto'){
-      if(typeof value!=='boolean') throw new Error('Commande de surveillance invalide.');
-      if(value){
-        if(infiniteMode) throw new Error('Choisissez une durée finie avant d’activer la surveillance.');
-        await enableAutoMonitoring();
-        if(!autoEnabled) throw new Error(autoStatus);
-      }else disableAutoMonitoring();
+      if(typeof value==='boolean'){
+        if(value){
+          if(infiniteMode) throw new Error('Choisissez une durée finie avant d’activer la surveillance.');
+          await enableAutoMonitoring();
+          if(!autoEnabled) throw new Error(autoStatus);
+        }else if(!autoEnabled && autoStartsAt){
+          cancelAutoSchedule('Démarrage de la surveillance annulé.');
+        }else disableAutoMonitoring();
+      }else if(value && Number.isInteger(value.delayMinutes)){
+        if(value.delayMinutes<AUTO_DELAY_MIN || value.delayMinutes>AUTO_DELAY_MAX){
+          throw new Error('Délai invalide (5 à 30 minutes).');
+        }
+        await scheduleAutoMonitoring(value.delayMinutes,!remote);
+        if(!autoEnabled && !autoStartsAt) throw new Error(autoStatus);
+      }else throw new Error('Commande de surveillance invalide.');
     }else if(action==='duration'){
       if(!value || typeof value.infinite!=='boolean' || !Number.isInteger(value.minutes) || value.minutes<1 || value.minutes>120){
         throw new Error('Durée invalide (1 à 120 minutes).');
@@ -1360,7 +1584,10 @@
       infiniteMode=value.infinite;
       durationMs=value.minutes*60000;
       durationSlider.value=value.minutes;
-      if(infiniteMode && autoEnabled) disableAutoMonitoring('Surveillance désactivée : choisissez une durée finie.');
+      if(infiniteMode){
+        if(autoEnabled) disableAutoMonitoring('Surveillance désactivée : choisissez une durée finie.');
+        else cancelAutoSchedule('Surveillance programmée annulée : choisissez une durée finie.');
+      }
       if(isPlaying) reschedule();
       saveSettings();
       updatePresetActive();
@@ -1441,10 +1668,10 @@
         reveal();
         return;
       }
-      if(!screen.hidden || document.visibilityState!=='visible') return;
+      if(!screen.hidden || document.visibilityState!=='visible' || autoDialog.open) return;
       timer=setTimeout(function(){
         timer=null;
-        if(mode!=='local' || document.visibilityState!=='visible') return;
+        if(mode!=='local' || document.visibilityState!=='visible' || autoDialog.open) return;
         previousFocus=document.activeElement;
         main.inert=true;
         updateBanner.inert=true;

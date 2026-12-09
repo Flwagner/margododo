@@ -1,6 +1,6 @@
 "use strict";
 
-const CACHE='margododo-v14';
+const CACHE='margododo-v15';
 const ASSETS=[
   './',
   './index.html',
