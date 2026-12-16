@@ -42,7 +42,7 @@ Application web autonome qui diffuse un bruit blanc de type sèche-cheveux pour 
 2. Régler la sensibilité, puis appuyer sur **Activer la surveillance** et choisir **Maintenant** ou un délai de 5 à 30 minutes (par pas de 5). Autoriser le microphone : l'autorisation est demandée dès la programmation, puis le flux est immédiatement refermé.
 3. Laisser l'application visible : la surveillance commence immédiatement ou à la fin du délai choisi, sans mesurer ni apprendre le bruit ambiant, et maintient l'écran allumé pendant l'attente. Le bouton affiche le compte à rebours et permet d'annuler le démarrage programmé.
 4. Observer la jauge du microphone et ajuster la sensibilité pour placer le trait du seuil au-dessus du bruit blanc déjà présent, mais en dessous des pleurs si leurs niveaux le permettent. Les dBFS indiquent un niveau numérique, pas un volume acoustique en dB SPL.
-5. Des sons au-dessus du seuil et satisfaisant le filtre vocal déclenchent la lecture lorsqu'ils cumulent 1,2 seconde sur les 3 dernières secondes. Les pauses sont tolérées. La surveillance reprend cinq secondes après l'arrêt de la lecture.
+5. Des sons au-dessus du seuil et satisfaisant le filtre vocal déclenchent la lecture lorsqu'ils cumulent 1,2 seconde sur les 3 dernières secondes. Les pauses sont tolérées. La surveillance reprend cinq secondes après la fin automatique de la lecture. Un arrêt manuel du son (bouton Arrêter, notification, contrôle média ou télécommande) désactive aussi la surveillance.
 
 Un démarrage programmé est annulé par un changement de mode, la lecture manuelle du bruit blanc ou le passage à la durée ∞. Un rechargement de la page efface aussi la programmation, comme pour la surveillance active.
 

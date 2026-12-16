@@ -598,7 +598,8 @@
     return true;
   }
 
-  function stopAudio(){
+  function stopAudio(keepSurveillance){
+    const wasPlaying=isPlaying;
     isPlaying=false;
     clearInterval(tickInterval);
     tickInterval=null;
@@ -617,7 +618,7 @@
       clearTimeout(teardownTimer);
       teardownTimer=setTimeout(teardown,350);
     }
-    if(autoEnabled){
+    if(autoEnabled && keepSurveillance){
       autoStatus='Reprise de l’écoute dans quelques secondes…';
       clearTimeout(rearmTimeout);
       rearmTimeout=setTimeout(function(){
@@ -628,12 +629,15 @@
           updateUI();
         }
       },REARM_DELAY_MS);
+    }else if(autoEnabled && wasPlaying){
+      disableAutoMonitoring('Surveillance désactivée avec l’arrêt de la lecture.');
     }
     updateUI();
   }
 
   function teardown(){
     if(isPlaying) return;
+    teardownTimer=null;
     try{ if(humOsc){ humOsc.stop(); } }catch(e){}
     try{ if(hum2Osc){ hum2Osc.stop(); } }catch(e){}
     try{ if(noiseSource){ noiseSource.stop(); } }catch(e){}
@@ -776,7 +780,7 @@
     stopDetection();
     stopMicrophone();
     autoStatus=message || 'Le son du micro est analysé uniquement sur ce téléphone.';
-    if(!isPlaying) teardown();
+    if(!isPlaying && !teardownTimer) teardown();
     updateUI();
   }
 
@@ -966,7 +970,7 @@
     const remaining=endTime-Date.now();
     if(remaining<=0){
       timeDisplay.textContent='00:00';
-      stopAudio();
+      stopAudio(true);
       return;
     }
     timeDisplay.textContent=fmt(remaining);
@@ -1097,7 +1101,7 @@
     volumeSlider.disabled=sensitivitySlider.disabled=false;
     updateSoundMeter();
     autoHint.textContent=autoEnabled && isPlaying
-      ? 'Surveillance suspendue pendant la lecture.'
+      ? 'Surveillance suspendue pendant la lecture ; un arrêt manuel la désactive.'
       : (scheduled
         ? 'La surveillance démarrera automatiquement dans '+autoDelayLabel()+'. Gardez cette page visible et l’écran allumé.'
         : autoStatus);
@@ -1504,7 +1508,7 @@
       : (!view.microphoneAuthorized ? 'Si nécessaire, utilisez Préparer ce téléphone sur le téléphone chambre pour autoriser le micro.'
         : (view.infinite ? 'Choisissez une durée finie pour la surveillance.'
           : (view.autoStartsAt ? 'Démarrage programmé sur le téléphone chambre dans '+remoteDelay+'. Gardez son écran allumé.'
-            : (view.playing && view.autoEnabled ? 'Écoute suspendue pendant la lecture, puis reprise après 5 secondes.' : 'Commande de la surveillance du téléphone chambre.'))));
+            : (view.playing && view.autoEnabled ? 'Écoute suspendue pendant la lecture ; un arrêt manuel la désactive.' : 'Commande de la surveillance du téléphone chambre.'))));
     if(!sliderEditing){
       durationSlider.value=Math.round(view.durationMs/60000);
       durationValue.textContent=view.infinite ? '∞' : Math.round(view.durationMs/60000)+' min';
