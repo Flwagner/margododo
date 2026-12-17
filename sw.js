@@ -1,9 +1,10 @@
 "use strict";
 
-const CACHE='margododo-v15';
+const CACHE='margododo-v16';
 const ASSETS=[
   './',
   './index.html',
+  './mqtt.js',
   './remote.js',
   './manifest.webmanifest',
   './icon.svg',
@@ -33,7 +34,7 @@ self.addEventListener('message',function(e){
 });
 
 self.addEventListener('fetch',function(e){
-  // Never intercept/cache ntfy's live SSE streams or cross-origin requests.
+  // Never intercept/cache cross-origin requests (the MQTT link uses WebSocket).
   if(new URL(e.request.url).origin!==self.location.origin) return;
   if(e.request.method!=='GET') return;
   if(e.request.mode==='navigate'){

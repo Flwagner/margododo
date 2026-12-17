@@ -1,13 +1,16 @@
 "use strict";
 (function(){
-  const COMMAND_TOPIC='margododo-commands';
-  const STATE_TOPIC='margododo-state';
+  const COMMAND_TOPIC='margododo/commands';
+  const STATE_TOPIC='margododo/state';
+  const ALERT_TOPIC='margododo/alerts';
+  // Public broker, no account and no quota. Both phones must use the same one.
+  const MQTT_URL='wss://broker.hivemq.com:8884/mqtt';
   const MAX_AGE_MS=15000;
   const REQUEST_TIMEOUT_MS=10000;
   // The Local phone keeps the Remote fresh with one message every 15 minutes
   // instead of a request/reply round-trip every 5 minutes.
   const HEARTBEAT_MS=15*60*1000;
-  // A stream reconnect does not republish an unchanged state within this delay.
+  // A reconnect does not republish an unchanged state within this delay.
   const LOCAL_REPUBLISH_MS=60*1000;
   // The Remote only asks for the state when the cached one is old enough.
   const PROBE_MIN_AGE_MS=2*60*1000;
@@ -18,21 +21,15 @@
   const MAX_PROBE_FAILURES=3;
   const CONNECT_DEBOUNCE_MS=1500;
   const FRESH_MS=20*60*1000;
-  // ntfy sends a keepalive every 45 seconds, even when no state changes.
+  // The broker answers PINGREQ every 20 seconds, so a silent link is dead.
   const STREAM_TIMEOUT_MS=90000;
   const RECOVERY_MS=30000;
-  const BUDGET_KEY='margododo.ntfyBudget';
-  const BUDGET_LIMIT=250;
-  const BUDGET_ECONOMY=200;
-  const BUDGET_STRICT=240;
-  const DAY_MS=24*60*60*1000;
 
-  // A live-only subscription and non-cached publications prevent command replay.
   window.MargododoRemote=class {
     constructor(options){
       this.options=options;
       this.mode=null;
-      this.source=null;
+      this.link=null;
       this.connected=false;
       this.pending=null;
       this.state=null;
@@ -57,9 +54,8 @@
       this.nextProbeAt=0;
       this.probeTimer=null;
       this.connectTimer=null;
-      this.streamLostAt=0;
+      this.linkLostAt=0;
       this.recoveryProbe=false;
-      this.budget=this.loadBudget();
     }
 
     start(mode){
@@ -68,8 +64,9 @@
       this.resume=()=>{
         if(document.visibilityState!=='visible') return;
         this.maybeProbe();
-        if(!this.connected || Date.now()-this.streamSeen>STREAM_TIMEOUT_MS){
-          if(!this.streamLostAt) this.streamLostAt=this.streamSeen;
+        const silent=this.link && Date.now()-this.link.lastPacketAt>STREAM_TIMEOUT_MS;
+        if(!this.connected || silent){
+          if(!this.linkLostAt) this.linkLostAt=this.link ? this.link.lastPacketAt : Date.now();
           this.scheduleConnect();
         }
       };
@@ -78,8 +75,8 @@
       window.addEventListener('pageshow',this.resume);
       this.connect();
       this.uiTimer=setInterval(()=>{
-        if(this.source && Date.now()-this.streamSeen>STREAM_TIMEOUT_MS){
-          if(!this.streamLostAt) this.streamLostAt=this.streamSeen;
+        if(this.link && Date.now()-this.link.lastPacketAt>STREAM_TIMEOUT_MS){
+          if(!this.linkLostAt) this.linkLostAt=this.link.lastPacketAt;
           this.connect();
         }
         if(mode==='local' && document.visibilityState==='visible' && this.connected &&
@@ -94,9 +91,9 @@
       if(this.connectTimer) return;
       this.connectTimer=setTimeout(()=>{
         this.connectTimer=null;
-        // A pageshow/visibilitychange fired while the stream was still opening
+        // A pageshow/visibilitychange fired while the link was still opening
         // must not reopen a connection that has become healthy in the meantime.
-        if(this.connected && Date.now()-this.streamSeen<STREAM_TIMEOUT_MS) return;
+        if(this.connected && this.link && Date.now()-this.link.lastPacketAt<STREAM_TIMEOUT_MS) return;
         this.connect();
       },CONNECT_DEBOUNCE_MS);
     }
@@ -104,7 +101,7 @@
     connect(){
       clearTimeout(this.connectTimer);
       this.connectTimer=null;
-      if(this.source) this.source.close();
+      if(this.link){ this.link.close(); this.link=null; }
       clearTimeout(this.reconnectTimer);
       clearTimeout(this.recoveryTimer);
       this.connected=false;
@@ -112,76 +109,71 @@
       this.interruptPending();
       const mode=this.mode;
       const generation=this.generation;
-      if(!('EventSource' in window)){
+      if(!('WebSocket' in window) || !window.MargododoMqtt){
         this.error='Télécommande non supportée par ce navigateur.';
         this.options.onChange();
         return;
       }
-      const topic=mode==='local' ? COMMAND_TOPIC : STATE_TOPIC;
-      const source=new EventSource('https://ntfy.sh/'+topic+'/sse');
-      this.source=source;
-      this.streamSeen=Date.now();
-      const active=()=>generation===this.generation && source===this.source;
-      source.addEventListener('keepalive',()=>{
-        if(active()) this.streamSeen=Date.now();
-      });
-      source.onopen=()=>{
-        if(!active()) return;
-        this.streamSeen=Date.now();
-        this.reconnectDelay=1000;
-        this.connected=true;
-        this.error='';
-        // After a real outage, catch up on a change that was published while
-        // the stream was down. Short blips do not spend a probe.
-        const interrupted=this.streamLostAt>0 && Date.now()-this.streamLostAt>10000;
-        this.streamLostAt=0;
-        if(mode==='remote') this.maybeProbe(this.recoveryProbe || interrupted);
-        else if(Date.now()-this.lastPublish>=LOCAL_REPUBLISH_MS) this.stateChanged(true);
-        this.recoveryProbe=false;
-        this.options.onChange();
-      };
-      source.onerror=()=>{
-        if(!active()) return;
-        this.connected=false;
-        this.streamLostAt=this.streamLostAt || Date.now();
-        this.interruptPending();
-        this.cancelProbe();
-        // Also recover from CLOSED streams (EventSource only retries CONNECTING).
-        source.close();
-        this.source=null;
-        this.reconnectDelay=Math.min((this.reconnectDelay || 1000)*2,RECOVERY_MS);
-        this.reconnectTimer=setTimeout(()=>this.connect(),this.reconnectDelay);
-        this.options.onChange();
-      };
-      source.onmessage=(event)=>{
-        if(!active()) return;
-        this.streamSeen=Date.now();
-        let message;
-        try{
-          const envelope=JSON.parse(event.data);
-          if(envelope.event!=='message') return;
-          message=JSON.parse(envelope.message);
-        }catch(e){ return; }
-        if(!message || message.version!==1 || typeof message.id!=='string' ||
-          typeof message.sender!=='string' || !Number.isFinite(message.sentAt) ||
-          Math.abs(Date.now()-message.sentAt)>MAX_AGE_MS) return;
-        if(mode==='local' && message.kind==='command'){
-          if(this.seen.has(message.id)) return;
-          this.seen.add(message.id);
-          if(this.seen.size>200) this.seen.delete(this.seen.values().next().value);
-          this.queue=this.queue.then(async()=>{
-            if(generation!==this.generation || Date.now()-message.sentAt>MAX_AGE_MS) return;
-            if(message.target && message.target!==this.session) return;
-            if(!message.target && message.action!=='state') return;
-            let error='';
-            try{ await this.options.onCommand(message.action,message.value); }
-            catch(e){ error=e.message || 'Commande impossible.'; }
-            if(generation===this.generation) await this.publishState(message,error);
-          }).catch(()=>{});
-        }else if(mode==='remote' && message.kind==='state'){
-          this.receiveState(message);
+      const topics=mode==='local' ? [COMMAND_TOPIC] : [STATE_TOPIC,ALERT_TOPIC];
+      const link=new window.MargododoMqtt({
+        url:MQTT_URL,
+        clientId:'margododo-'+this.session.slice(0,8),
+        topics:topics,
+        keepaliveSeconds:45,
+        onOpen:()=>{
+          if(generation!==this.generation || link!==this.link) return;
+          this.reconnectDelay=1000;
+          this.connected=true;
+          this.error='';
+          // After a real outage, catch up on a change that was published while
+          // the link was down. Short blips do not spend a probe.
+          const interrupted=this.linkLostAt>0 && Date.now()-this.linkLostAt>10000;
+          this.linkLostAt=0;
+          if(mode==='remote') this.maybeProbe(this.recoveryProbe || interrupted);
+          else if(Date.now()-this.lastPublish>=LOCAL_REPUBLISH_MS) this.stateChanged(true);
+          this.recoveryProbe=false;
+          this.options.onChange();
+        },
+        onClose:()=>{
+          if(generation!==this.generation || link!==this.link) return;
+          this.connected=false;
+          this.link=null;
+          this.linkLostAt=this.linkLostAt || Date.now();
+          this.interruptPending();
+          this.cancelProbe();
+          this.reconnectDelay=Math.min((this.reconnectDelay || 1000)*2,RECOVERY_MS);
+          this.reconnectTimer=setTimeout(()=>this.connect(),this.reconnectDelay);
+          this.options.onChange();
+        },
+        onMessage:(received,payload)=>{
+          if(generation!==this.generation || link!==this.link) return;
+          let message;
+          try{ message=JSON.parse(payload); }catch(e){ return; }
+          if(!message || message.version!==1 || typeof message.id!=='string' ||
+            typeof message.sender!=='string' || !Number.isFinite(message.sentAt) ||
+            Math.abs(Date.now()-message.sentAt)>MAX_AGE_MS) return;
+          if(mode==='local' && message.kind==='command'){
+            if(this.seen.has(message.id)) return;
+            this.seen.add(message.id);
+            if(this.seen.size>200) this.seen.delete(this.seen.values().next().value);
+            this.queue=this.queue.then(async()=>{
+              if(generation!==this.generation || Date.now()-message.sentAt>MAX_AGE_MS) return;
+              if(message.target && message.target!==this.session) return;
+              if(!message.target && message.action!=='state') return;
+              let error='';
+              try{ await this.options.onCommand(message.action,message.value); }
+              catch(e){ error=e.message || 'Commande impossible.'; }
+              if(generation===this.generation) await this.publishState(message,error);
+            }).catch(()=>{});
+          }else if(mode==='remote' && message.kind==='state'){
+            this.receiveState(message);
+          }else if(mode==='remote' && message.kind==='alert'){
+            this.receiveAlert(message);
+          }
         }
-      };
+      });
+      this.link=link;
+      link.connect();
       this.options.onChange();
     }
 
@@ -214,16 +206,17 @@
       document.removeEventListener('visibilitychange',this.resume);
       window.removeEventListener('online',this.resume);
       window.removeEventListener('pageshow',this.resume);
-      if(this.source) this.source.close();
+      if(this.link){ this.link.close(); this.link=null; }
       clearTimeout(this.reconnectTimer);
       clearTimeout(this.recoveryTimer);
       clearTimeout(this.connectTimer);
       clearInterval(this.uiTimer);
+      this.uiTimer=null;
       clearTimeout(this.publishTimer);
+      this.publishTimer=null;
       this.cancelProbe();
       if(this.pending) clearTimeout(this.pending.timer);
       this.pending=null;
-      this.source=null;
       this.connected=false;
       this.state=null;
       this.peer=null;
@@ -235,87 +228,16 @@
       this.lastPublish=0;
       this.announced=false;
       this.recoveryProbe=false;
-      this.streamLostAt=0;
+      this.linkLostAt=0;
       this.seen.clear();
       this.queue=Promise.resolve();
     }
 
     async publish(topic,payload){
-      const controller=new AbortController();
-      const timer=setTimeout(()=>controller.abort(),REQUEST_TIMEOUT_MS);
-      try{
-        const response=await fetch('https://ntfy.sh/'+topic+'?cache=no&firebase=no&priority=min',{
-          method:'POST',
-          body:JSON.stringify(Object.assign({version:1,id:crypto.randomUUID(),sender:this.session,sentAt:Date.now()},payload)),
-          signal:controller.signal
-        });
-        if(!response.ok) throw new Error('ntfy HTTP '+response.status);
-        this.trackBudget(response);
-      }finally{ clearTimeout(timer); }
-    }
-
-    loadBudget(){
-      try{
-        const raw=localStorage.getItem(BUDGET_KEY);
-        if(!raw) return null;
-        const value=JSON.parse(raw);
-        if(value && Number.isFinite(value.count) && Number.isFinite(value.since)) return value;
-      }catch(e){}
-      return null;
-    }
-
-    saveBudget(budget){
-      try{ localStorage.setItem(BUDGET_KEY,JSON.stringify(budget)); }catch(e){}
-    }
-
-    trackBudget(response){
-      let limit=BUDGET_LIMIT, remaining=null;
-      try{
-        const header=response.headers && response.headers.get('RateLimit');
-        if(header){
-          const q=/q=(\d+)/.exec(header);
-          const r=/r=(\d+)/.exec(header);
-          if(q) limit=parseInt(q[1],10);
-          if(r) remaining=parseInt(r[1],10);
-        }
-      }catch(e){}
-      if(Number.isFinite(remaining)){
-        // The server count is shared by both phones of the same connection.
-        this.budget={count:Math.max(0,limit-remaining),limit:limit,since:Date.now()};
-      }else{
-        const previous=this.loadBudget();
-        const fresh=previous && Date.now()-previous.since<DAY_MS;
-        this.budget={
-          count:(fresh ? previous.count : 0)+1,
-          limit:limit,
-          since:fresh ? previous.since : Date.now()
-        };
-      }
-      this.saveBudget(this.budget);
-    }
-
-    budgetCount(){
-      const budget=this.budget;
-      if(!budget || !Number.isFinite(budget.count)) return 0;
-      if(!Number.isFinite(budget.since) || Date.now()-budget.since>=DAY_MS) return 0;
-      return budget.count;
-    }
-
-    budgetInfo(){
-      const budget=this.budget;
-      if(!budget || !Number.isFinite(budget.count)) return null;
-      if(!Number.isFinite(budget.since) || Date.now()-budget.since>=DAY_MS) return null;
-      return {
-        count:budget.count,
-        limit:Number.isFinite(budget.limit) ? budget.limit : BUDGET_LIMIT
-      };
-    }
-
-    heartbeatInterval(){
-      const count=this.budgetCount();
-      if(count>=BUDGET_STRICT) return 60*60*1000;
-      if(count>=BUDGET_ECONOMY) return 30*60*1000;
-      return HEARTBEAT_MS;
+      if(!this.link) throw new Error('Connexion fermée.');
+      const sent=this.link.publish(topic,JSON.stringify(Object.assign(
+        {version:1,id:crypto.randomUUID(),sender:this.session,sentAt:Date.now()},payload)));
+      if(!sent) throw new Error('Connexion fermée.');
     }
 
     async publishState(command,error,options){
@@ -330,7 +252,7 @@
       // An in-flight update may replace the acknowledged state remotely.
       this.lastSnapshot='';
       this.lastPublish=Date.now();
-      this.heartbeatAt=this.lastPublish+this.heartbeatInterval();
+      this.heartbeatAt=this.lastPublish+HEARTBEAT_MS;
       this.publishing++;
       const payload={
         kind:'state',state:snapshot,sequence:sequence,
@@ -346,7 +268,7 @@
         this.error='';
       }catch(e){
         if(generation!==this.generation || sequence!==this.sequence) return;
-        this.error='Retour d’état ntfy indisponible ('+e.message+').';
+        this.error='Retour d’état indisponible ('+e.message+').';
       }finally{
         this.publishing--;
       }
@@ -399,7 +321,7 @@
         this.probeFailures++;
         this.nextProbeAt=Date.now()+
           PROBE_BACKOFF_MS[Math.min(this.probeFailures,PROBE_BACKOFF_MS.length)-1];
-        this.error='Envoi ntfy impossible ('+e.message+').';
+        this.error='Envoi de la commande impossible ('+e.message+').';
         this.options.onChange();
       });
       this.options.onChange();
@@ -409,7 +331,7 @@
       if(this.mode!=='remote') return;
       if(action==='state'){ this.maybeProbe(true); return; }
       if(this.pending) return;
-      if(!this.connected){ this.error='Connexion ntfy indisponible.'; this.options.onChange(); return; }
+      if(!this.connected){ this.error='Connexion indisponible.'; this.options.onChange(); return; }
       const id=crypto.randomUUID();
       const generation=this.generation;
       const pending={id,action,timer:setTimeout(()=>{
@@ -429,10 +351,29 @@
         if(generation!==this.generation || this.pending!==pending) return;
         clearTimeout(pending.timer);
         this.pending=null;
-        this.error='Envoi ntfy impossible ('+e.message+'). Commande non confirmée.';
+        this.error='Envoi de la commande impossible ('+e.message+'). Commande non confirmée.';
         this.recoverState();
         this.options.onChange();
       });
+    }
+
+    // Local phone: tell the Remote that a cry started the white noise.
+    alert(minutes){
+      if(this.mode!=='local') return;
+      const value=Number.isInteger(minutes) && minutes>=1 && minutes<=120 ? minutes : null;
+      this.publish(ALERT_TOPIC,{kind:'alert',event:'cry',minutes:value}).catch(()=>{});
+    }
+
+    receiveAlert(message){
+      if(message.event!=='cry') return;
+      if(this.peer!==null && message.sender!==this.peer) return;
+      if(this.seen.has(message.id)) return;
+      this.seen.add(message.id);
+      if(this.seen.size>200) this.seen.delete(this.seen.values().next().value);
+      if(!this.options.onAlert) return;
+      const minutes=Number.isInteger(message.minutes) && message.minutes>=1 &&
+        message.minutes<=120 ? message.minutes : null;
+      this.options.onAlert({event:'cry',minutes});
     }
 
     receiveState(message){

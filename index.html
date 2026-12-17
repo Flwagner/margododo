@@ -196,7 +196,7 @@
   </div>
   <div class="connection">
     <p id="modeContext" class="mode-context">Contrôle de ce téléphone</p>
-    <p id="connectionStatus" role="status">Connexion ntfy…</p>
+    <p id="connectionStatus" role="status">Connexion…</p>
     <button id="refreshRemoteBtn" type="button" hidden>Actualiser l’état</button>
     <button id="prepareLocalBtn" type="button" hidden>Préparer ce téléphone pour la télécommande</button>
     <p id="prepareStatus" role="status" hidden></p>
@@ -285,6 +285,7 @@
   </div>
 </dialog>
 
+<script src="mqtt.js"></script>
 <script src="remote.js"></script>
 <script>
 "use strict";
@@ -390,7 +391,6 @@
   const AUTO_DELAY_MIN=5;
   const AUTO_DELAY_MAX=30;
   const AUTO_DELAY_STEP=5;
-  const NTFY_URL='https://ntfy.sh/margododo?title=margododo&priority=high&tags=baby';
 
   function fmt(ms){
     const total=Math.max(0,Math.ceil(ms/1000));
@@ -400,18 +400,6 @@
     const mm=String(m).padStart(2,'0');
     const ss=String(s).padStart(2,'0');
     return h>0 ? h+':'+mm+':'+ss : mm+':'+ss;
-  }
-
-  function publishCryNotification(){
-    const minutes=Math.round(durationMs/60000);
-    fetch(NTFY_URL,{
-      method:'POST',
-      body:'Pleurs détectés. Le bruit blanc a démarré pour '+minutes+' min.'
-    }).then(function(response){
-      if(!response.ok) throw new Error('ntfy HTTP '+response.status);
-    }).catch(function(error){
-      console.warn('Notification ntfy non envoyée',error);
-    });
   }
 
   function createNoiseBuffer(ac){
@@ -593,7 +581,6 @@
     requestWakeLock();
     setPlaybackState('playing');
     updateUI();
-    if(source==='detection') publishCryNotification();
     requestNotifPermission().then(function(){ if(isPlaying && mode==='local') showNotification(true); });
     return true;
   }
@@ -761,7 +748,9 @@
       stopDetection();
       autoStatus='Pleurs détectés, démarrage…';
       updateUI();
-      startAudio('detection');
+      startAudio('detection').then(function(started){
+        if(started && mode==='local' && bridge) bridge.alert(Math.round(durationMs/60000));
+      }).catch(function(){});
     }
   }
 
@@ -1020,7 +1009,7 @@
     }catch(e){}
   }
 
-  // Publish a settled setting without one ntfy message per slider pixel.
+  // Publish a settled setting without one message per slider pixel.
   function publishSettingsChange(){
     if(mode!=='local' || !bridge) return;
     clearTimeout(settingsPublishTimer);
@@ -1235,6 +1224,21 @@
     }catch(e){}
   }
 
+  function showCryAlert(minutes){
+    const body=minutes
+      ? 'Le bruit blanc a démarré dans la chambre pour '+minutes+' min.'
+      : 'Le bruit blanc a démarré dans la chambre.';
+    if(navigator.vibrate){ try{ navigator.vibrate([200,100,200,100,200]); }catch(e){} }
+    if(!swReg || !('Notification' in window) || Notification.permission!=='granted') return;
+    swReg.showNotification('Pleurs détectés',{
+      tag:'margododo-cry',
+      body:body,
+      icon:'icon.svg',
+      badge:'icon.svg',
+      vibrate:[200,100,200,100,200]
+    }).catch(function(){});
+  }
+
   playBtn.addEventListener('click',function(){
     const view=displayState();
     dispatchCommand(view.playing ? 'stop' : 'play');
@@ -1395,6 +1399,7 @@
 
   document.addEventListener('pointerdown',function(){
     if(mode==='remote'){
+      requestNotifPermission();
       if(bridge) bridge.maybeProbe();
       return;
     }
@@ -1456,7 +1461,7 @@
     if(bridge.error){
       connectionText=bridge.error;
     }else if(!bridge.connected){
-      connectionText='Connexion ntfy interrompue ou en cours…';
+      connectionText='Connexion interrompue ou en cours…';
     }else if(!remote){
       connectionText=ctx && ctx.state==='running'
         ? 'Réception des commandes active · audio autorisé'
@@ -1469,10 +1474,6 @@
       const seconds=Math.floor((Date.now()-bridge.lastSeen)/1000);
       const age=seconds<60 ? seconds+' s' : Math.floor(seconds/60)+' min';
       connectionText='Dernière réponse du téléphone chambre il y a '+age+'.';
-    }
-    const budget=bridge.budgetInfo ? bridge.budgetInfo() : null;
-    if(budget && budget.count>=200){
-      connectionText='Quota ntfy '+budget.count+'/'+budget.limit+' · '+connectionText;
     }
     connectionStatus.textContent=connectionText;
   }
@@ -1648,6 +1649,7 @@
     durationSlider.value=Math.round(durationMs/60000);
     if(bridge) bridge.start(mode);
     if(mode==='local') prepareLocal(false);
+    else requestNotifPermission();
     updatePresetActive();
     updateUI();
   }
@@ -1718,6 +1720,7 @@
   bridge=new MargododoRemote({
     getState:localState,
     onCommand:function(action,value){ return executeLocalCommand(action,value,true); },
+    onAlert:function(alert){ if(alert.event==='cry') showCryAlert(alert.minutes); },
     onChange:function(){ renderConnection(); if(mode==='remote') renderRemote(); }
   });
   bridge.start(mode);

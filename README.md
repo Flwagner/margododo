@@ -16,8 +16,7 @@ Application web autonome qui diffuse un bruit blanc de type sèche-cheveux pour 
 - **Surveillance immédiate ou différée** : au clic sur le bouton, choisir un démarrage maintenant ou dans 5 à 30 minutes (par pas de 5), avec compte à rebours et annulation.
 - **Sensibilité réglable** : curseur de 0 à 100, mémorisé entre deux sessions, qui règle directement le seuil de −20 à −60 dBFS (plus sensible = seuil plus bas), sans calibration ambiante.
 - **Jauge du microphone** : niveau sonore en direct et repère du seuil de déclenchement sur une même échelle.
-- **Alerte distante ntfy** : chaque déclenchement automatique publie une notification prioritaire sur le topic `margododo`.
-- **Mode Local / Remote** : les mêmes contrôles permettent de lire/arrêter le son, choisir la durée, régler le volume ou la sensibilité et activer/désactiver la détection sur un autre téléphone via ntfy.
+- **Mode Local / Remote** : les mêmes contrôles permettent de lire/arrêter le son, choisir la durée, régler le volume ou la sensibilité et activer/désactiver la détection sur un autre téléphone via MQTT (WebSocket). En Remote, les détections de pleurs du téléphone chambre sont signalées par une notification et une vibration tant que la page est ouverte et connectée.
 - **Mise à jour automatique** : bandeau "Nouvelle version disponible" quand une nouvelle version est déployée (stratégie *network-first* sur les navigations).
 - **Écran maintenu allumé** pendant la lecture (Wake Lock API).
 - **Mode nuit automatique en Local** : après 30 secondes sans interaction, un voile entièrement noir masque l'interface. Un toucher réaffiche les contrôles sans les activer. Le son, la surveillance et la télécommande continuent ; le mode Remote n'est pas masqué.
@@ -48,9 +47,9 @@ Un démarrage programmé est annulé par un changement de mode, la lecture manue
 
 Le seuil ne s'adapte jamais automatiquement à la pièce. Un bruit blanc ou une voix qui dépasse le seuil et satisfait le filtre vocal peut donc déclencher la lecture. La jauge est en pause pendant la lecture et le délai de reprise. Un changement de sensibilité efface la fenêtre de détection précédente.
 
-Le signal du microphone est analysé localement en temps réel. Il n'est ni enregistré, ni conservé, ni envoyé sur Internet. Lors d'un déclenchement, seuls l'événement et la durée configurée sont transmis à `ntfy.sh`. Cette détection acoustique simple peut confondre des pleurs avec une voix, une télévision ou un autre bruit prolongé : ajuster la sensibilité selon la chambre.
+Le signal du microphone est analysé localement en temps réel. Il n'est ni enregistré, ni conservé, ni envoyé sur Internet. Cette détection acoustique simple peut confondre des pleurs avec une voix, une télévision ou un autre bruit prolongé : ajuster la sensibilité selon la chambre.
 
-Pour recevoir l'alerte sur un autre téléphone, installer l'application ntfy, s'abonner au topic `margododo` sur le serveur `https://ntfy.sh`, puis autoriser ses notifications. Le topic est public et facile à deviner : un tiers peut potentiellement s'y abonner ou y publier de fausses alertes.
+Un déclenchement automatique lance le bruit blanc et affiche la notification locale sur le téléphone chambre. Si un téléphone est en mode **Remote** avec l'application ouverte et connectée, il reçoit aussi une alerte MQTT (notification « Pleurs détectés » avec vibration, après autorisation des notifications). Aucune alerte n'est poussée si la page Remote est fermée, suspendue par le système ou hors ligne.
 
 ### Télécommande : téléphone A dans la chambre, B dans le salon
 
@@ -58,22 +57,22 @@ Pour recevoir l'alerte sur un autre téléphone, installer l'application ntfy, s
 2. À la première utilisation, ou si le navigateur bloque la préparation automatique, appuyer sur **Préparer ce téléphone pour la télécommande** et autoriser le microphone. Il n'est plus nécessaire de lancer puis arrêter la lecture et la surveillance. Si l'autorisation micro est déjà accordée mais que l'audio reste bloqué, un toucher sur A suffit généralement. Le navigateur peut imposer ce toucher après une réouverture ; la télécommande ne peut pas contourner cette règle.
 3. Laisser **A branché, écran allumé, application visible**. Après la préparation audio, l'application demande de maintenir l'écran allumé même quand le son est arrêté. Le navigateur ou le système peut refuser cette demande : vérifier l'écran. Pour débloquer l'audio, la préparation peut ouvrir brièvement le microphone déjà autorisé ; le flux est immédiatement fermé, sans analyse ni enregistrement.
    Après 30 secondes sans interaction sur A, le mode nuit masque automatiquement l'interface en noir, sans verrouiller le téléphone ni arrêter son fonctionnement. Un toucher réaffiche l'interface. Le noir économise surtout l'énergie sur OLED ; sur LCD, le rétroéclairage reste actif. Les barres système du navigateur peuvent rester visibles : utiliser la PWA installée pour limiter leur présence.
-4. Sur **B**, ouvrir la même application et sélectionner **Remote**. Aucune association ni application ntfy supplémentaire n'est nécessaire. Le dernier mode choisi est mémorisé sur chaque téléphone.
+4. Sur **B**, ouvrir la même application et sélectionner **Remote**. Aucune association ni compte supplémentaire n'est nécessaire. Le dernier mode choisi est mémorisé sur chaque téléphone.
 5. Attendre la réponse de A, puis utiliser les contrôles habituels : lecture/arrêt, durée (y compris ∞), volume, sensibilité et surveillance. La surveillance peut être lancée immédiatement ou programmée de 5 à 30 minutes ; A doit alors avoir déjà autorisé le microphone, car B ne peut pas déclencher cette autorisation. Les réglages de volume et de sensibilité sont envoyés au relâchement du curseur, puis appliqués et confirmés par A. La jauge micro reste uniquement sur A : en Remote, seul le seuil calculé (dBFS) est affiché, car le niveau sonore n'est mesuré que dans la chambre. En Remote, aucun son n'est joué et aucun accès au microphone n'est demandé sur B.
 
-Le téléphone B peut être verrouillé, utilisé pour autre chose ou fermer la page : A reste autonome. À la réouverture de B, la connexion est rétablie et l'état est actualisé si nécessaire. Les alertes écran éteint nécessitent l'application ntfy et ses notifications autorisées.
+Le téléphone B peut être verrouillé, utilisé pour autre chose ou fermer la page : A reste autonome, mais B ne reçoit son alerte de pleurs que si son application reste ouverte et connectée. À la réouverture de B, la connexion est rétablie et l'état est actualisé si nécessaire.
 
 L'état affiché vient des confirmations de A, pas du simple envoi d'une commande. Une commande en cours bloque temporairement les autres contrôles. **Actualiser l'état** permet de vérifier que A répond. Les changements sur A sont transmis spontanément. B ne redemande l'état qu'à l'ouverture, au retour au premier plan, au premier tap ou après un échec, et seulement si le dernier état connu date de plus de deux minutes : pas de sondage permanent. L'âge de la dernière réponse est affiché et l'état est considéré ancien après vingt minutes. Le compte à rebours est calculé sur B à partir de l'heure de fin reçue, sans publication à chaque seconde.
 
-Sur les deux téléphones, le flux ntfy est rouvert au retour au premier plan, à la restauration de la page ou au retour du réseau, après un regroupement de 1,5 seconde. Un flux encore sain n'est pas rouvert. Une absence de messages de maintien de connexion pendant plus de 90 secondes déclenche sa réouverture. Après une erreur réseau, les tentatives sont espacées progressivement jusqu'à 30 secondes. Les sondes d'état sans réponse sont espacées de 30 secondes à 5 minutes et s'arrêtent après trois échecs, jusqu'à un appui sur **Actualiser l'état** ou un nouveau tap. Si une commande reste sans confirmation, la télécommande tente une reconnexion et une seule nouvelle demande d'état après 30 secondes, uniquement lorsqu'elle est visible : **la commande elle-même n'est jamais renvoyée automatiquement**.
+Sur les deux téléphones, la connexion MQTT est rouverte au retour au premier plan, à la restauration de la page ou au retour du réseau, après un regroupement de 1,5 seconde. Un lien encore sain n'est pas rouvert. Une absence de réponse aux pings du courtier pendant plus de 90 secondes déclenche sa réouverture. Après une erreur réseau, les tentatives sont espacées progressivement jusqu'à 30 secondes. Les sondes d'état sans réponse sont espacées de 30 secondes à 5 minutes et s'arrêtent après trois échecs, jusqu'à un appui sur **Actualiser l'état** ou un nouveau tap. Si une commande reste sans confirmation, la télécommande tente une reconnexion et une seule nouvelle demande d'état après 30 secondes, uniquement lorsqu'elle est visible : **la commande elle-même n'est jamais renvoyée automatiquement**.
 
-Les échanges utilisent les topics fixes **`margododo-commands`** et **`margododo-state`** sur `https://ntfy.sh`, séparés des alertes de pleurs existantes. Ils sont **publics, sans authentification** : toute personne connaissant ces topics peut lire les états ou envoyer des commandes. Prévu pour **un seul téléphone Local et une télécommande Remote** ; plusieurs téléphones Local recevraient les demandes d'état et rendraient la sélection ambiguë. Ne pas s'abonner à ces topics techniques dans l'application ntfy pour recevoir les alertes : utiliser seulement `margododo`.
+Les échanges utilisent les topics MQTT fixes **`margododo/commands`**, **`margododo/state`** et **`margododo/alerts`** sur le courtier public `wss://broker.hivemq.com:8884/mqtt`. Les deux téléphones doivent utiliser le même courtier (constante `MQTT_URL` dans `remote.js`). Ces topics sont **publics, sans authentification** : toute personne connaissant ces topics peut lire les états ou envoyer des commandes. Prévu pour **un seul téléphone Local et une télécommande Remote** ; plusieurs téléphones Local recevraient les demandes d'état et renderaient la sélection ambiguë.
 
-Les publications de commande/état ne sont pas mises en cache et les abonnements ne demandent aucun historique. Les doublons et messages de plus de quinze secondes sont ignorés. Les commandes ciblent la session de A découverte par la télécommande ; A signale son redémarrage à la reconnexion, ce qui permet à B d'adopter la nouvelle session sans intervention. Maintenir les horloges des deux téléphones à l'heure automatique. Un délai de dix secondes sans confirmation affiche une erreur ; l'exécution d'une commande déjà en cours n'est pas annulée et la commande n'est pas renvoyée automatiquement.
+Les messages sont publiés en MQTT 3.1.1, QoS 0, sans *retain* ni historique. Les doublons et messages de plus de quinze secondes sont ignorés. Les commandes ciblent la session de A découverte par la télécommande ; A signale son redémarrage à la reconnexion, ce qui permet à B d'adopter la nouvelle session sans intervention. Maintenir les horloges des deux téléphones à l'heure automatique. Un délai de dix secondes sans confirmation affiche une erreur ; l'exécution d'une commande déjà en cours n'est pas annulée et la commande n'est pas renvoyée automatiquement.
 
-Pour économiser le quota ntfy, A publie un unique état de maintien toutes les quinze minutes lorsqu'il n'a rien envoyé entre-temps ; c'est ce message qui entretient l'indicateur de fraîcheur. Les curseurs de volume et de sensibilité ne publient qu'au relâchement (une commande et sa confirmation), jamais pendant le glissement. Si le quota approche (compteur local et en-têtes `RateLimit` de ntfy), cet intervalle passe automatiquement à 30 puis 60 minutes et le compteur approximatif s'affiche dans la barre d'état.
+A publie un unique état de maintien toutes les quinze minutes lorsqu'il n'a rien envoyé entre-temps ; c'est ce message qui entretient l'indicateur de fraîcheur. Les curseurs de volume et de sensibilité ne publient qu'au relâchement (une commande et sa confirmation), jamais pendant le glissement.
 
-Le contrôle distant nécessite Internet sur les deux appareils et reste soumis aux quotas/disponibilité de ntfy.sh (environ 250 messages publiés par jour et par adresse IP publique : les deux téléphones d'un même foyer partagent ce quota). Une erreur ntfy n'arrête pas le fonctionnement local. Les permissions du navigateur ne peuvent pas être accordées depuis B : si A demande une interaction ou une autorisation, intervenir sur A. Après un rechargement, la préparation est retentée automatiquement avec les permissions déjà accordées. Sans prise en charge de l'API Permissions pour le micro, utiliser le bouton de préparation. Passer A en Remote arrête sa lecture et sa surveillance locales et ferme son microphone.
+Le contrôle distant nécessite Internet sur les deux appareils et dépend de la disponibilité du courtier public `broker.hivemq.com` (aucun compte ni quota). Une erreur réseau n'arrête pas le fonctionnement local. Les permissions du navigateur ne peuvent pas être accordées depuis B : si A demande une interaction ou une autorisation, intervenir sur A. Après un rechargement, la préparation est retentée automatiquement avec les permissions déjà accordées. Sans prise en charge de l'API Permissions pour le micro, utiliser le bouton de préparation. Passer A en Remote arrête sa lecture et sa surveillance locales et ferme son microphone.
 
 ### Utilisation avec une enceinte Bluetooth
 
@@ -91,7 +90,8 @@ Le montage (téléphone → enceinte BT dans la chambre) fonctionne sans configu
 | Fichier | Rôle |
 |---|---|
 | `index.html` | Application complète : UI, génération du son, timer, Media Session, notifications, réglages |
-| `remote.js` | Transport ntfy : commandes, confirmations, fraîcheur des états et reconnexion |
+| `remote.js` | Télécommande : commandes, confirmations, fraîcheur des états et reconnexion |
+| `mqtt.js` | Client MQTT 3.1.1 minimal au-dessus de WebSocket (sans dépendance) |
 | `sw.js` | Service worker : clics de notification, cache hors ligne (*network-first* navigations) |
 | `manifest.webmanifest` | Manifeste PWA |
 | `icon.svg`, `icon-192.png`, `icon-512.png` | Icônes |
@@ -106,7 +106,7 @@ python3 -m http.server 8000
 
 `localhost` est un contexte sécurisé : service worker et notifications fonctionnent en local.
 
-Tests du transport distant et de la préparation silencieuse (Node.js 22+, sans dépendances ni publications réelles vers ntfy) :
+Tests du transport distant et de la préparation silencieuse (Node.js 22+, sans dépendances ni connexions réelles au courtier) :
 
 ```sh
 node --test tests/*.test.cjs
@@ -117,7 +117,8 @@ node --test tests/*.test.cjs
 - Si l'app est **balaуée** des apps récentes, le navigateur stoppe l'audio (limite du web) et la notification reste affichée avec un temps figé ; son tap rouvre l'app.
 - La surveillance automatique exige que l'application reste visible avec l'écran allumé. Android peut suspendre l'accès au microphone si l'application passe en arrière-plan ou si l'écran est verrouillé.
 - La surveillance doit être réactivée après un rechargement, localement ou depuis la télécommande. L'autorisation du microphone est réutilisée si le navigateur l'a conservée ; sinon, elle doit être accordée à nouveau sur le téléphone Local.
-- L'alerte ntfy nécessite une connexion Internet. Son échec ne bloque pas le démarrage du bruit blanc et n'est pas retenté automatiquement.
+- En mode Remote, les alertes de pleurs ne fonctionnent que si la page reste ouverte et connectée (veille ou verrouillage peuvent suspendre le WebSocket). Une vraie notification push écran éteint exigerait un serveur de push (Web Push/FCM), pas MQTT seul.
+- Le contrôle distant dépend d'un courtier MQTT public : s'il est indisponible, la télécommande et les alertes ne répondent plus (le mode Local reste autonome). Les topics sont publics et sans authentification.
 - Le volume réglé dans l'app est le **volume de départ** de la courbe ; le volume physique du téléphone reste le volume maître global.
 - Les notifications web et le badge d'icône requièrent une PWA installée (Android récent / iOS 16.4+).
 
@@ -127,5 +128,5 @@ node --test tests/*.test.cjs
 - L'enveloppe de volume est programmée sur l'horloge audio (`setValueCurveAtTime`) : fondu d'entrée ~1,2 s puis décroissance quadratique jusqu'à 0 exactement à la fin — aucun clic, fiable même si l'onglet est mis en veille.
 - Le compte à rebours est ancré sur `Date.now()`, ce qui le rend tolérant au throttling des onglets en arrière-plan.
 - La détection mesure le niveau RMS toutes les 100 ms et le compare uniquement au seuil réglé, puis applique un filtre fréquentiel approximatif entre 250 Hz et 4 kHz. Une fenêtre glissante cumule les passages concordants : déclenchement à 1,2 seconde sur 3 secondes. Les interruptions d'analyse ne comptent pas comme du son et une longue interruption remet la fenêtre à zéro. Aucun modèle d'IA ni calibration du bruit ambiant n'est utilisé.
-- Après un déclenchement automatique réussi, l'application publie un POST non bloquant vers `https://ntfy.sh/margododo` avec une priorité élevée. Les démarrages manuels ne publient rien.
+- Un déclenchement automatique publie une alerte `margododo/alerts` vers le téléphone en mode Remote ; les démarrages manuels n'envoient aucune alerte.
 - Le service worker sert les navigations en *network-first* (avec repli cache hors ligne) et les assets en cache-first ; une nouvelle version déployée est détectée automatiquement et proposée via un bandeau de rechargement.
