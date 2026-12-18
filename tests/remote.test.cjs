@@ -286,31 +286,31 @@ test('remote mode never publishes a periodic state request',async()=>{
   h.sockets[0].open();
   await h.flush();
   h.reply();
-  h.advance(19*60*1000);
+  h.advance(2*60*1000);
   await h.flush();
   assert.equal(h.publications.length,1);
   assert.equal(h.bridge.isFresh(),true);
 });
 
-test('local heartbeat publishes at most one state per 15 minutes of silence',async()=>{
+test('local heartbeat publishes at most one state per minute of silence',async()=>{
   const h=harness('local');
   h.sockets[0].open();
   h.tick(300);
   await h.flush();
   assert.equal(h.publications.length,1);
   assert.equal(h.publications[0].topic,'margododo/state');
-  h.advance(14*60*1000);
+  h.advance(30*1000);
   await h.flush();
   assert.equal(h.publications.length,1);
-  h.advance(2*60*1000);
+  h.advance(31*1000);
   await h.flush();
   assert.equal(h.publications.length,2);
-  h.advance(15*60*1000);
+  h.advance(60*1000);
   await h.flush();
   assert.equal(h.publications.length,3);
 });
 
-test('local does not republish an unchanged state on a quick reconnect',async()=>{
+test('local republishes its state on every reconnect',async()=>{
   const h=harness('local');
   h.sockets[0].open();
   h.tick(300);
@@ -320,16 +320,15 @@ test('local does not republish an unchanged state on a quick reconnect',async()=
   h.sockets[1].open();
   h.tick(300);
   await h.flush();
-  assert.equal(h.publications.length,1);
-  h.advance(61*1000);
+  assert.equal(h.publications.length,2);
   h.bridge.connect();
   h.sockets[2].open();
   h.tick(300);
   await h.flush();
-  assert.equal(h.publications.length,2);
+  assert.equal(h.publications.length,3);
 });
 
-test('unanswered probes back off then stop until forced',async()=>{
+test('unanswered probes back off but keep retrying until forced',async()=>{
   const h=harness();
   h.sockets[0].open();
   await h.flush();
@@ -339,25 +338,33 @@ test('unanswered probes back off then stop until forced',async()=>{
   h.bridge.maybeProbe();
   await h.flush();
   assert.equal(h.publications.length,1);
-  h.advance(30000);
+  h.advance(5000);
   h.bridge.maybeProbe();
   await h.flush();
   assert.equal(h.publications.length,2);
   h.advance(10000);
   await h.flush();
-  h.advance(60000);
+  h.advance(15000);
   h.bridge.maybeProbe();
   await h.flush();
   assert.equal(h.publications.length,3);
   h.advance(10000);
   await h.flush();
-  h.advance(10*60*1000);
+  h.advance(30000);
   h.bridge.maybeProbe();
   await h.flush();
-  assert.equal(h.publications.length,3);
+  assert.equal(h.publications.length,4);
+  h.advance(10000);
+  await h.flush();
+  h.advance(30000);
+  h.bridge.maybeProbe();
+  await h.flush();
+  assert.equal(h.publications.length,5);
+  h.advance(10000);
+  await h.flush();
   h.bridge.maybeProbe(true);
   await h.flush();
-  assert.equal(h.publications.length,4);
+  assert.equal(h.publications.length,6);
 });
 
 test('a state announced after a Local reload replaces the known peer',async()=>{
@@ -370,7 +377,7 @@ test('a state announced after a Local reload replaces the known peer',async()=>{
   assert.equal(h.bridge.peer,'other-local');
 });
 
-test('a short blip does not probe, a real outage catches up once',async()=>{
+test('a short blip younger than the probe threshold does not probe, a real outage catches up once',async()=>{
   const h=harness();
   h.sockets[0].open();
   await h.flush();
@@ -390,14 +397,14 @@ test('a short blip does not probe, a real outage catches up once',async()=>{
   assert.equal(h.publications.length,2);
 });
 
-test('freshness now lasts twenty minutes',async()=>{
+test('freshness lasts three minutes',async()=>{
   const h=harness();
   h.sockets[0].open();
   await h.flush();
   h.reply();
-  h.advance(19*60*1000);
+  h.advance(2*60*1000+59000);
   assert.equal(h.bridge.isFresh(),true);
-  h.advance(2*60*1000);
+  h.advance(2000);
   assert.equal(h.bridge.isFresh(),false);
 });
 

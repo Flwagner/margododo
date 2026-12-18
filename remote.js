@@ -7,20 +7,16 @@
   const MQTT_URL='wss://broker.hivemq.com:8884/mqtt';
   const MAX_AGE_MS=15000;
   const REQUEST_TIMEOUT_MS=10000;
-  // The Local phone keeps the Remote fresh with one message every 15 minutes
-  // instead of a request/reply round-trip every 5 minutes.
-  const HEARTBEAT_MS=15*60*1000;
-  // A reconnect does not republish an unchanged state within this delay.
-  const LOCAL_REPUBLISH_MS=60*1000;
+  // The Local phone keeps the Remote fresh with one idle heartbeat per minute.
+  const HEARTBEAT_MS=60*1000;
   // The Remote only asks for the state when the cached one is old enough.
-  const PROBE_MIN_AGE_MS=2*60*1000;
+  const PROBE_MIN_AGE_MS=10*1000;
   const PROBE_TIMEOUT_MS=10000;
   // Accept a new Local session shortly after a probe (reload, new phone).
   const PROBE_GRACE_MS=15000;
-  const PROBE_BACKOFF_MS=[30000,60000,120000,300000];
-  const MAX_PROBE_FAILURES=3;
+  const PROBE_BACKOFF_MS=[5000,15000,30000];
   const CONNECT_DEBOUNCE_MS=1500;
-  const FRESH_MS=20*60*1000;
+  const FRESH_MS=3*60*1000;
   // The broker answers PINGREQ every 20 seconds, so a silent link is dead.
   const STREAM_TIMEOUT_MS=90000;
   const RECOVERY_MS=30000;
@@ -54,7 +50,6 @@
       this.nextProbeAt=0;
       this.probeTimer=null;
       this.connectTimer=null;
-      this.linkLostAt=0;
       this.recoveryProbe=false;
     }
 
@@ -66,7 +61,6 @@
         this.maybeProbe();
         const silent=this.link && Date.now()-this.link.lastPacketAt>STREAM_TIMEOUT_MS;
         if(!this.connected || silent){
-          if(!this.linkLostAt) this.linkLostAt=this.link ? this.link.lastPacketAt : Date.now();
           this.scheduleConnect();
         }
       };
@@ -76,7 +70,6 @@
       this.connect();
       this.uiTimer=setInterval(()=>{
         if(this.link && Date.now()-this.link.lastPacketAt>STREAM_TIMEOUT_MS){
-          if(!this.linkLostAt) this.linkLostAt=this.link.lastPacketAt;
           this.connect();
         }
         if(mode==='local' && document.visibilityState==='visible' && this.connected &&
@@ -125,12 +118,9 @@
           this.reconnectDelay=1000;
           this.connected=true;
           this.error='';
-          // After a real outage, catch up on a change that was published while
-          // the link was down. Short blips do not spend a probe.
-          const interrupted=this.linkLostAt>0 && Date.now()-this.linkLostAt>10000;
-          this.linkLostAt=0;
-          if(mode==='remote') this.maybeProbe(this.recoveryProbe || interrupted);
-          else if(Date.now()-this.lastPublish>=LOCAL_REPUBLISH_MS) this.stateChanged(true);
+          // Ask for a fresh state on every reconnect (throttled by PROBE_MIN_AGE_MS).
+          if(mode==='remote') this.maybeProbe(this.recoveryProbe);
+          else this.stateChanged(true);
           this.recoveryProbe=false;
           this.options.onChange();
         },
@@ -138,7 +128,6 @@
           if(generation!==this.generation || link!==this.link) return;
           this.connected=false;
           this.link=null;
-          this.linkLostAt=this.linkLostAt || Date.now();
           this.interruptPending();
           this.cancelProbe();
           this.reconnectDelay=Math.min((this.reconnectDelay || 1000)*2,RECOVERY_MS);
@@ -228,7 +217,6 @@
       this.lastPublish=0;
       this.announced=false;
       this.recoveryProbe=false;
-      this.linkLostAt=0;
       this.seen.clear();
       this.queue=Promise.resolve();
     }
@@ -290,7 +278,6 @@
       if(this.mode!=='remote' || document.visibilityState!=='visible') return;
       if(!this.connected || this.probeInFlight) return;
       if(!force){
-        if(this.probeFailures>=MAX_PROBE_FAILURES) return;
         if(this.nextProbeAt && Date.now()<this.nextProbeAt) return;
         if(this.state && Date.now()-this.lastSeen<PROBE_MIN_AGE_MS) return;
       }
@@ -309,9 +296,7 @@
           this.probeFailures++;
           this.nextProbeAt=Date.now()+
             PROBE_BACKOFF_MS[Math.min(this.probeFailures,PROBE_BACKOFF_MS.length)-1];
-          this.error=this.probeFailures>=MAX_PROBE_FAILURES
-            ? 'Téléphone chambre injoignable. Actualisez son état.'
-            : 'Téléphone chambre sans réponse. Actualisez son état.';
+          this.error='Téléphone chambre sans réponse. Actualisez son état.';
           this.options.onChange();
         },PROBE_TIMEOUT_MS);
       }).catch((e)=>{
